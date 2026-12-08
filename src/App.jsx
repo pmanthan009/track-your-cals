@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Home, Target, CalendarClock, Plus, X, Camera, PenLine, Check, Loader2, Trash2, Footprints, ChevronDown, ChevronUp, RotateCcw, Download, Upload, Flame, Utensils, Wheat, Droplet, Candy, Leaf, Settings, LucideBicepsFlexed, MessageCircle, Send } from 'lucide-react';
+import React, { useState, useEffect, useRef, useId } from 'react';
+import { Home, Target, CalendarClock, Plus, X, Camera, PenLine, Check, Loader2, Trash2, Footprints, ChevronDown, ChevronUp, RotateCcw, Download, Upload, Flame, Utensils, Wheat, Droplet, Candy, Leaf, Settings, LucideBicepsFlexed, Send } from 'lucide-react';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { analyzeFood, analyzeExercise } from './ai.js';
@@ -1038,12 +1038,42 @@ function HistoryView({ logs, goals, onReaddFood, onReaddExercise, onEditFood, on
 }
 
 const ASK_EXAMPLES = [
-  'I had a burrito and a latte, am I still under my protein goal?',
-  'How many calories have I had today?',
+  'Tell me how can I hit the rest of my protein for today.',
+  'What should I avoid to go over my sugar goal?',
   'How much fat do I have left?',
 ];
 
-function AskView({ chat, onSend, busy, liveTools }) {
+// Captain Macro's chest emblem: a hero shield with a bold "M" and a lightning bolt.
+function CaptainMacroLogo({ size = 32 }) {
+  const uid = useId().replace(/:/g, '');
+  const rim = `cm-rim-${uid}`, body = `cm-body-${uid}`, mark = `cm-mark-${uid}`;
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
+      <defs>
+        <linearGradient id={rim} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#07f6de" />
+          <stop offset="100%" stopColor="#FF7A54" />
+        </linearGradient>
+        <linearGradient id={body} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#2E4760" />
+          <stop offset="100%" stopColor="#16222E" />
+        </linearGradient>
+        <linearGradient id={mark} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#9DFFF4" />
+          <stop offset="100%" stopColor="#07f6de" />
+        </linearGradient>
+      </defs>
+      <path d="M32 3 L57 11 V30 C57 45 46 55 32 61 C18 55 7 45 7 30 V11 Z"
+        fill={`url(#${body})`} stroke={`url(#${rim})`} strokeWidth="3.5" strokeLinejoin="round" />
+      <path d="M32 8.5 L52 15 V22 H12 V15 Z" fill="#ffffff" opacity="0.06" />
+      <polygon points="15,38 15,14 23,14 32,26 41,14 49,14 49,38 42,38 42,25 34,35 30,35 22,25 22,38"
+        fill={`url(#${mark})`} />
+      <polygon points="35,40 27,49 31.5,49 28,56 37,46 32.5,46" fill="#FF7A54" />
+    </svg>
+  );
+}
+
+function AskSheet({ chat, onSend, busy, liveTools, onClose }) {
   const [input, setInput] = useState('');
   const endRef = useRef(null);
 
@@ -1057,10 +1087,18 @@ function AskView({ chat, onSend, busy, liveTools }) {
   };
 
   return (
-    <div className="view">
-      <div className="panel">
-        <div className="panel-title"><span>Ask</span><span className="panel-sub">Claude agent</span></div>
-        <div className="hint-text">Log meals or ask about your goals in plain English.</div>
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal ask-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div className="ask-title-row">
+            <CaptainMacroLogo size={34} />
+            <div>
+              <span className="modal-title">Captain Macro</span>
+              <div className="hint-text" style={{ margin: '2px 0 0' }}>Log meals or ask about your goals in plain English.</div>
+            </div>
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="Close"><X size={18} /></button>
+        </div>
 
         {chat.turns.length === 0 && !busy && (
           <div className="ask-examples">
@@ -1089,7 +1127,7 @@ function AskView({ chat, onSend, busy, liveTools }) {
               <div className="ask-bubble user">{chat.pending}</div>
               <div className="ask-thinking">
                 <Loader2 size={15} className="spin" />
-                <span>{liveTools.length ? `Running: ${liveTools.join(' → ')}` : 'Thinking…'}</span>
+                <span>{liveTools.length ? `Running: ${liveTools.join(' → ')}` : 'Captain Macro is thinking…'}</span>
               </div>
             </div>
           )}
@@ -1099,7 +1137,7 @@ function AskView({ chat, onSend, busy, liveTools }) {
         <form className="ask-form" onSubmit={(e) => { e.preventDefault(); send(); }}>
           <input
             type="text" value={input} onChange={(e) => setInput(e.target.value)}
-            placeholder="e.g. I had 2 eggs on toast" disabled={busy} aria-label="Ask the agent"
+            aria-label="Ask Captain Macro"
           />
           <button type="submit" className="btn-primary" disabled={busy || !input.trim()} aria-label="Send">
             <Send size={16} />
@@ -1107,6 +1145,14 @@ function AskView({ chat, onSend, busy, liveTools }) {
         </form>
       </div>
     </div>
+  );
+}
+
+function AskButton({ onClick, busy }) {
+  return (
+    <button className={'ask-fab' + (busy ? ' busy' : '')} onClick={onClick} aria-label="Ask Captain Macro">
+      <CaptainMacroLogo size={32} />
+    </button>
   );
 }
 
@@ -1118,9 +1164,6 @@ function BottomNav({ tab, setTab, onAdd }) {
       </button>
       <button className={'nav-btn' + (tab === 'history' ? ' active' : '')} onClick={() => setTab('history')}>
         <span className="nav-dot" /><CalendarClock size={19} /><span>History</span>
-      </button>
-      <button className={'nav-btn' + (tab === 'ask' ? ' active' : '')} onClick={() => setTab('ask')}>
-        <span className="nav-dot" /><MessageCircle size={19} /><span>Ask</span>
       </button>
       <button className="fab" onClick={onAdd} aria-label="Log entry"><Plus size={24} /></button>
       <button className={'nav-btn' + (tab === 'goals' ? ' active' : '')} onClick={() => setTab('goals')}>
@@ -1148,6 +1191,7 @@ export default function App() {
   const [askChat, setAskChat] = useState({ turns: [], history: [], pending: '' });
   const [askBusy, setAskBusy] = useState(false);
   const [askLiveTools, setAskLiveTools] = useState([]);
+  const [showAsk, setShowAsk] = useState(false);
 
   const today = todayStr();
 
@@ -1439,10 +1483,11 @@ export default function App() {
               onStepsChange={setStepsForDate}
             />
           )}
-          {tab === 'ask' && <AskView chat={askChat} onSend={sendAsk} busy={askBusy} liveTools={askLiveTools} />}
           {tab === 'settings' && <SettingsView onClearData={clearAllData} onDownloadBackup={downloadBackup} onRestore={restoreBackup} bgImage={bgImage} onSetBgImage={setBgImage} onClearBgImage={clearBgImage} />}
         </main>
         <BottomNav tab={tab} setTab={setTab} onAdd={() => setShowEntry(true)} />
+        <AskButton onClick={() => setShowAsk(true)} busy={askBusy && !showAsk} />
+        {showAsk && <AskSheet chat={askChat} onSend={sendAsk} busy={askBusy} liveTools={askLiveTools} onClose={() => setShowAsk(false)} />}
         {showEntry && <EntryModal goals={goals} onClose={() => setShowEntry(false)} onSaveFood={addFood} onSaveExercise={addExercise} />}
         {editingEntry && (
           <EditModal
@@ -1614,7 +1659,7 @@ html, body, #root {
   position: relative; z-index: 2;
   flex: 1;
   overflow-y: auto;
-  padding: 18px 16px calc(118px + env(safe-area-inset-bottom, 24px));
+  padding: 18px 16px calc(186px + env(safe-area-inset-bottom, 24px));
   animation: fadein 0.25s ease;
 }
 @keyframes fadein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -1841,7 +1886,29 @@ html, body, #root {
   padding: 10px 12px; color: var(--ink); font-family: var(--font-body); font-size: 0.85rem; cursor: pointer;
 }
 .ask-example:hover { border-color: var(--c-accent); }
-.ask-thread { display: flex; flex-direction: column; gap: 16px; margin-bottom: 14px; }
+.ask-modal { display: flex; flex-direction: column; height: 82vh; }
+.ask-modal .modal-header { align-items: flex-start; margin-bottom: 14px; }
+.ask-thread { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; margin-bottom: 14px; }
+.ask-fab {
+  position: fixed; z-index: 60;
+  right: 18px; bottom: calc(14px + env(safe-area-inset-bottom, 14px) + 84px);
+  width: 54px; height: 54px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  color: var(--c-accent);
+  background: radial-gradient(circle at 30% 0%, rgba(51,73,93,0.85) 0%, rgba(34,51,73,0.9) 100%);
+  backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(7,246,222,0.35);
+  box-shadow: var(--shadow-soft), 0 0 0 4px rgba(7,246,222,0.08);
+  transition: transform 0.15s ease;
+}
+.ask-fab:active { transform: scale(0.93); }
+.ask-fab.busy { border-color: var(--c-accent); }
+.ask-fab.busy::after {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%;
+  border: 2px solid transparent; border-top-color: var(--c-accent); border-right-color: var(--c-accent);
+  animation: spin 1s linear infinite;
+}
+.ask-title-row { display: flex; align-items: center; gap: 10px; }
 .ask-turn { display: flex; flex-direction: column; gap: 6px; }
 .ask-bubble { padding: 10px 13px; border-radius: 14px; font-size: 0.9rem; line-height: 1.4; max-width: 88%; white-space: pre-wrap; }
 .ask-bubble.user { align-self: flex-end; background: var(--c-accent-soft); color: var(--ink); border-bottom-right-radius: 4px; }
@@ -1889,7 +1956,7 @@ html, body, #root {
   background: none; border: none; color: var(--ink-faint);
   display: flex; flex-direction: column; align-items: center; gap: 3px;
   font-family: var(--font-body); font-size: 0.66rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em;
-  cursor: pointer; padding: 6px 5px; border-radius: 14px; transition: color 0.15s ease;
+  cursor: pointer; padding: 6px 8px; border-radius: 14px; transition: color 0.15s ease;
 }
 .nav-btn.active { color: var(--ink); }
 .nav-dot {

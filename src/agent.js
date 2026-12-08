@@ -1,4 +1,4 @@
-// "Ask" agent: Claude picks among three app tools (log_meal, get_today_totals,
+// Captain Macro, the in-app agent: Claude picks among three app tools (log_meal, get_today_totals,
 // check_daily_goal) to answer questions like "I had a burrito and a latte, am I
 // still under my protein goal?". The loop runs in the browser against the same
 // localStorage the rest of the app uses.
@@ -159,7 +159,7 @@ export const TOOLS = [
 ];
 
 function systemPrompt() {
-  return `You are the assistant inside "Track Your Cals", a calorie and macro tracking app. Today is ${todayStr()}.
+  return `You are Captain Macro, the nutrition sidekick inside "Track Your Cals", a calorie and macro tracking app. Today is ${todayStr()}.
 
 Use the tools to read and update the user's food log. Rules:
 - If the user reports eating or drinking something, log each item with log_meal before answering.
@@ -168,7 +168,7 @@ Use the tools to read and update the user's food log. Rules:
 - Protein and fiber goals are targets to reach; calories, carbs, fat and sugar goals are limits to stay under.
 - If the request has nothing to do with food, nutrition, or this log, say briefly that you can only help with meals and nutrition goals, and do not call tools.
 
-Reply in 1-3 short sentences of plain text (no markdown). Round numbers to whole grams/kcal.`;
+Reply in 1-3 short sentences of plain text (no markdown). Round numbers to whole grams/kcal. Lead with the facts; a light touch of upbeat superhero flavor is welcome, but never at the expense of clarity.`;
 }
 
 /* ---------- Claude call ---------- */
