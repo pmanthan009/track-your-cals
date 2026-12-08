@@ -12,6 +12,37 @@ A mobile-first calorie and nutrition tracker built with React + Vite and package
 - **Backup & restore**: export your data to a JSON file and import it again.
 - **Multi-provider fallback**: Claude is tried first, then Gemini 3.7 Flash, then Gemini 2.5 Flash.
 
+## AI agent
+
+The **Ask** tab is a chat box backed by a Claude tool-use agent ([src/agent.js](src/agent.js)). You type something like *"I had a burrito and a latte, am I still under my protein goal?"*. Claude decides which tools to call, the app runs them against your local log, and Claude answers with the results.
+
+| Tool | What it does |
+|---|---|
+| `log_meal(description)` | Estimates nutrition with the same text-to-nutrition call as the manual flow, then saves the entry to today's log |
+| `get_today_totals()` | Returns today's meals and total calories, protein, carbs, fat, sugar and fiber |
+| `check_daily_goal(nutrient)` | Returns the goal, today's total and what's left (or how far over) for one nutrient |
+
+Example:
+
+> **You:** I had a burrito and a latte, am I still under my protein goal?
+> **Agent:** Logged both. You're at 52g of your 120g protein goal, so you still have 68g to go.
+> `Used: log_meal → log_meal → check_daily_goal`
+
+The "Used" line under each reply shows which tools the agent picked.
+
+How it works:
+
+- **Agent loop.** The app sends the conversation and the tool definitions to the Messages API. While the response has `stop_reason: "tool_use"`, it runs each requested tool and sends the outputs back as `tool_result` blocks, until Claude returns a final text answer.
+- **Step limit.** A single question can use at most 5 tool calls, so a confused model can't loop forever.
+- **Failures.** If Claude is unreachable, the Ask tab shows a message, and the normal **+** logging flow (with its Gemini fallback) keeps working. If a tool fails, the error goes back to Claude as a tool error so it can explain what went wrong.
+- **Model.** The agent uses Claude Opus 5.5 at low effort. If a request is declined by a safety classifier, the API's server-side fallback retries it on another model.
+
+To test which tools the agent picks for a set of prompts (this makes real API calls):
+
+```bash
+node --env-file=.env scripts/test-agent.mjs
+```
+
 ## Tech stack
 
 - React 19 + Vite
@@ -71,8 +102,12 @@ The API keys are read from `.env` at **build time** and inlined into the JavaScr
 ## Project structure
 
 ```
+├── scripts/
+│   └── test-agent.mjs # Prompt tests for the Ask agent
 ├── src/
-│   ├── App.jsx        # Whole app: UI, state, AI calls, styles
+│   ├── App.jsx        # UI, state, styles
+│   ├── ai.js          # Claude/Gemini nutrition and exercise estimates
+│   ├── agent.js       # Ask agent: tools, schemas, tool-use loop
 │   └── main.jsx       # React entry point
 ├── android/           # Capacitor Android project
 ├── capacitor.config.json

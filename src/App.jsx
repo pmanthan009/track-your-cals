@@ -1,13 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Home, Target, CalendarClock, Plus, X, Camera, PenLine, Check, Loader2, Trash2, Footprints, ChevronDown, ChevronUp, RotateCcw, Download, Upload, Flame, Utensils, Wheat, Droplet, Candy, Leaf, Settings, LucideBicepsFlexed } from 'lucide-react';
+import { Home, Target, CalendarClock, Plus, X, Camera, PenLine, Check, Loader2, Trash2, Footprints, ChevronDown, ChevronUp, RotateCcw, Download, Upload, Flame, Utensils, Wheat, Droplet, Candy, Leaf, Settings, LucideBicepsFlexed, MessageCircle, Send } from 'lucide-react';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
+import { analyzeFood, analyzeExercise } from './ai.js';
+import { runAgent, ClaudeUnavailableError } from './agent.js';
 
 /* ---------- constants ---------- */
-// Loaded from .env at build time (see .env.example). Never commit real keys.
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
-const ANTHROPIC_API_KEY = import.meta.env.VITE_ANTHROPIC_API_KEY;
-
 const DEFAULT_GOALS = { calories: 2000, protein: 120, carbs: 250, fat: 65, sugar: 50, fiber: 30, steps: 8000, weight: 70, height: 170, age: 25, gender: 'male' };
 
 const NUTRIENT_DEFS = [
@@ -112,154 +110,6 @@ function fileToResizedDataUrl(file, maxDim = 1280, quality = 0.75) {
     reader.onerror = () => reject(new Error('read failed'));
     reader.readAsDataURL(file);
   });
-}
-
-/* ---------- multi-provider api routing ---------- */
-
-async function callClaude(model, prompt, base64 = null, mediaType = null) {
-  if (!ANTHROPIC_API_KEY) throw new Error('VITE_ANTHROPIC_API_KEY is not set');
-  const content = [];
-  
-  if (base64) {
-    content.push({
-      type: 'image',
-      source: { type: 'base64', media_type: mediaType || 'image/jpeg', data: base64 }
-    });
-  }
-  
-  // Claude doesn't have a strict JSON mode flag like Gemini, so we reinforce the instruction
-  const strictPrompt = prompt + "\n\nRespond ONLY with a raw JSON object. Do not include markdown fences (```) or any other text.";
-  content.push({ type: 'text', text: strictPrompt });
-
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'x-api-key': ANTHROPIC_API_KEY,
-      'anthropic-version': '2023-06-01',
-      'content-type': 'application/json',
-      'anthropic-dangerous-direct-browser-access': 'true' // Required since we are calling from a React client
-    },
-    body: JSON.stringify({
-      model: model,
-      max_tokens: 300,
-      messages: [{ role: 'user', content }]
-    })
-  });
-
-  if (!response.ok) throw new Error(`Claude HTTP ${response.status}`);
-  const data = await response.json();
-  
-  return data.content[0].text;
-}
-
-async function callGemini(model, prompt, base64 = null, mediaType = null) {
-  if (!GEMINI_API_KEY) throw new Error('VITE_GEMINI_API_KEY is not set');
-  const parts = [{ text: prompt }];
-  if (base64) {
-    parts.push({
-      inline_data: { mime_type: mediaType || 'image/jpeg', data: base64 }
-    });
-  }
-
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: { response_mime_type: "application/json" }
-    }),
-  });
-
-  if (!response.ok) throw new Error(`Gemini HTTP ${response.status}`);
-  const data = await response.json();
-  return data.candidates[0].content.parts[0].text;
-}
-
-// Returns both the raw text reply AND which model actually produced it, so
-// callers (and ultimately the UI) can tell the user what answered — this
-// matters since Claude can silently fail over to Gemini underneath.
-async function multiProviderFetch(claudeModel, prompt, base64 = null, mediaType = null) {
-  // 1. Try Claude First
-  try {
-    const text = await callClaude(claudeModel, prompt, base64, mediaType);
-    return { text, model: claudeModel };
-  } catch (claudeErr) {
-    console.warn(`Claude (${claudeModel}) failed, falling back to Gemini 3.7 Flash...`, claudeErr);
-
-    // 2. First Fallback: Gemini 3.7 Flash
-    try {
-      const text = await callGemini("gemini-3.7-flash", prompt, base64, mediaType);
-      return { text, model: "gemini-3.7-flash" };
-    } catch (gemini37Err) {
-      console.warn("Gemini 3.7 Flash failed, falling back to Gemini 2.5 Flash...", gemini37Err);
-
-      // 3. Ultimate Fallback: Gemini 2.5 Flash
-      const text = await callGemini("gemini-2.5-flash", prompt, base64, mediaType);
-      return { text, model: "gemini-2.5-flash" };
-    }
-  }
-}
-
-// Extracts the first {...} JSON object from a model response, tolerating any
-// stray preamble/postamble text (e.g. "Sure, here's the estimate: {...}")
-// that models are more prone to add when there's no image anchoring the
-// response to "just describe this". Falls back to the raw text if no braces
-// are found at all, so JSON.parse still throws a clear error upstream.
-function extractJsonObject(rawText) {
-  const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start === -1 || end === -1 || end < start) return cleaned;
-  return cleaned.slice(start, end + 1);
-}
-
-// Updated to handle both text-only and image+text inputs
-async function analyzeFood(base64, mediaType, userContext) {
-  const basePrompt = base64 
-    ? 'You are a careful nutrition estimator. Look at this photo of food or drink and estimate its nutritional content for the visible portion or the label. Respond with ONLY a raw JSON object, no markdown fences, no commentary, no leading or trailing text of any kind, in exactly this shape: {"name": string, "kcal": number, "protein": number, "carbs": number, "fat": number, "sugar": number, "fiber": number, "note": string}. All values are grams except kcal, which is whole kilocalories. "note" is one short sentence describing your portion-size assumption. If multiple items are visible, combine them into a single entry and name it accordingly.'
-    : 'You are a careful nutrition estimator. Estimate the nutritional content for this food based on the text description below. Your entire response must be a single raw JSON object and nothing else — no greeting, no explanation, no markdown fences, no leading or trailing text of any kind, in exactly this shape: {"name": string, "kcal": number, "protein": number, "carbs": number, "fat": number, "sugar": number, "fiber": number, "note": string}. All values are grams except kcal. "note" is your portion-size assumption.\n\nFood description:';
-  
-  const finalPrompt = base64
-    ? (userContext ? `User note: ${userContext}. ${basePrompt}` : basePrompt)
-    : `${basePrompt} ${userContext}`;
-  
-  // Use Sonnet for images and complex food evaluations
-  const { text: rawText, model: usedModel } = await multiProviderFetch("claude-sonnet-5", finalPrompt, base64, mediaType);
-  
-  // Robust to any stray preamble/postamble text around the JSON object
-  const cleanedText = extractJsonObject(rawText);
-  const parsed = JSON.parse(cleanedText);
-  
-  return {
-    name: String(parsed.name || 'Food item'),
-    kcal: Math.round(Number(parsed.kcal) || 0),
-    protein: Math.round(Number(parsed.protein) || 0),
-    carbs: Math.round(Number(parsed.carbs) || 0),
-    fat: Math.round(Number(parsed.fat) || 0),
-    sugar: Math.round(Number(parsed.sugar) || 0),
-    fiber: Math.round(Number(parsed.fiber) || 0),
-    note: String(parsed.note || ''),
-    model: usedModel,
-  };
-}
-
-async function analyzeExercise(query, goals) {
-  const prompt = `You are a sports science calculator. Estimate the calories burned for this activity: "${query}". 
-  User profile: ${goals.weight}kg, ${goals.height}cm, ${goals.age} years old, ${goals.gender}. 
-  Use standard MET formulas. Respond with ONLY a raw JSON object, no markdown fences, no commentary, in exactly this shape: {"activity": string, "kcal": number, "duration_minutes": number}.`;
-  
-  // Use Haiku for rapid, text-only math calculations to save costs
-  const { text: rawText, model: usedModel } = await multiProviderFetch("claude-haiku-4-5-20251001", prompt);
-  
-  const cleanedText = extractJsonObject(rawText);
-  const parsed = JSON.parse(cleanedText);
-  
-  return {
-    activity: String(parsed.activity || 'Workout'),
-    kcal: Math.round(Number(parsed.kcal) || 0),
-    duration: Math.round(Number(parsed.duration_minutes) || 0),
-    model: usedModel,
-  };
 }
 
 async function safeGet(key) {
@@ -1187,6 +1037,79 @@ function HistoryView({ logs, goals, onReaddFood, onReaddExercise, onEditFood, on
   );
 }
 
+const ASK_EXAMPLES = [
+  'I had a burrito and a latte, am I still under my protein goal?',
+  'How many calories have I had today?',
+  'How much fat do I have left?',
+];
+
+function AskView({ chat, onSend, busy, liveTools }) {
+  const [input, setInput] = useState('');
+  const endRef = useRef(null);
+
+  useEffect(() => { endRef.current && endRef.current.scrollIntoView({ behavior: 'smooth' }); }, [chat.turns.length, busy, liveTools.length]);
+
+  const send = (text) => {
+    const q = (text ?? input).trim();
+    if (!q || busy) return;
+    setInput('');
+    onSend(q);
+  };
+
+  return (
+    <div className="view">
+      <div className="panel">
+        <div className="panel-title"><span>Ask</span><span className="panel-sub">Claude agent</span></div>
+        <div className="hint-text">Log meals or ask about your goals in plain English.</div>
+
+        {chat.turns.length === 0 && !busy && (
+          <div className="ask-examples">
+            {ASK_EXAMPLES.map(ex => (
+              <button key={ex} className="ask-example" onClick={() => send(ex)}>{ex}</button>
+            ))}
+          </div>
+        )}
+
+        <div className="ask-thread">
+          {chat.turns.map((t, i) => (
+            <div key={i} className="ask-turn">
+              <div className="ask-bubble user">{t.question}</div>
+              {t.error
+                ? <div className="inline-error">{t.error}</div>
+                : <div className="ask-bubble agent">{t.reply}</div>}
+              {!t.error && (
+                <div className="ask-used">
+                  Used: {t.toolsUsed.length ? t.toolsUsed.join(' → ') : 'no tools'}
+                </div>
+              )}
+            </div>
+          ))}
+          {busy && (
+            <div className="ask-turn">
+              <div className="ask-bubble user">{chat.pending}</div>
+              <div className="ask-thinking">
+                <Loader2 size={15} className="spin" />
+                <span>{liveTools.length ? `Running: ${liveTools.join(' → ')}` : 'Thinking…'}</span>
+              </div>
+            </div>
+          )}
+          <div ref={endRef} />
+        </div>
+
+        <form className="ask-form" onSubmit={(e) => { e.preventDefault(); send(); }}>
+          <input
+            type="text" value={input} onChange={(e) => setInput(e.target.value)}
+            placeholder="e.g. I had 2 eggs on toast" disabled={busy} aria-label="Ask the agent"
+          />
+          <button type="submit" className="btn-primary" disabled={busy || !input.trim()} aria-label="Send">
+            <Send size={16} />
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 function BottomNav({ tab, setTab, onAdd }) {
   return (
     <nav className="bottom-nav">
@@ -1195,6 +1118,9 @@ function BottomNav({ tab, setTab, onAdd }) {
       </button>
       <button className={'nav-btn' + (tab === 'history' ? ' active' : '')} onClick={() => setTab('history')}>
         <span className="nav-dot" /><CalendarClock size={19} /><span>History</span>
+      </button>
+      <button className={'nav-btn' + (tab === 'ask' ? ' active' : '')} onClick={() => setTab('ask')}>
+        <span className="nav-dot" /><MessageCircle size={19} /><span>Ask</span>
       </button>
       <button className="fab" onClick={onAdd} aria-label="Log entry"><Plus size={24} /></button>
       <button className={'nav-btn' + (tab === 'goals' ? ' active' : '')} onClick={() => setTab('goals')}>
@@ -1218,6 +1144,10 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [bgImage, setBgImageState] = useState(null);
   const [editingEntry, setEditingEntry] = useState(null); // { kind: 'food'|'exercise', originalDate, entry }
+  // Ask tab: turns shown on screen, plus the raw Claude message history so follow-ups have context.
+  const [askChat, setAskChat] = useState({ turns: [], history: [], pending: '' });
+  const [askBusy, setAskBusy] = useState(false);
+  const [askLiveTools, setAskLiveTools] = useState([]);
 
   const today = todayStr();
 
@@ -1270,6 +1200,29 @@ export default function App() {
   };
 
   const todayLog = logs[today] || EMPTY_DAY;
+
+  const sendAsk = async (question) => {
+    setAskBusy(true);
+    setAskLiveTools([]);
+    setAskChat(c => ({ ...c, pending: question }));
+    try {
+      const { reply, toolsUsed, messages } = await runAgent(question, {
+        history: askChat.history,
+        onLogsChanged: (newLogs) => { setLogs(newLogs); flashToast('Food added!'); },
+        onToolCall: (name) => setAskLiveTools(t => [...t, name]),
+      });
+      setAskChat(c => ({ turns: [...c.turns, { question, reply, toolsUsed }], history: messages, pending: '' }));
+    } catch (err) {
+      console.error('Ask agent failed', err);
+      const error = err instanceof ClaudeUnavailableError
+        ? "Claude is unavailable right now. You can still log meals with the + button."
+        : "Something went wrong answering that. Try rephrasing, or log the meal with the + button.";
+      // History is left as it was, so the next question starts from a valid conversation.
+      setAskChat(c => ({ ...c, turns: [...c.turns, { question, error, toolsUsed: [] }], pending: '' }));
+    } finally {
+      setAskBusy(false);
+    }
+  };
 
   const addFood = (food) => {
     const { id, time, ...restFood } = food; 
@@ -1486,6 +1439,7 @@ export default function App() {
               onStepsChange={setStepsForDate}
             />
           )}
+          {tab === 'ask' && <AskView chat={askChat} onSend={sendAsk} busy={askBusy} liveTools={askLiveTools} />}
           {tab === 'settings' && <SettingsView onClearData={clearAllData} onDownloadBackup={downloadBackup} onRestore={restoreBackup} bgImage={bgImage} onSetBgImage={setBgImage} onClearBgImage={clearBgImage} />}
         </main>
         <BottomNav tab={tab} setTab={setTab} onAdd={() => setShowEntry(true)} />
@@ -1881,6 +1835,26 @@ html, body, #root {
 
 .analyzing { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 44px 0; color: var(--ink-dim); }
 .inline-error { background: var(--c-over-soft); color: var(--c-over-text); padding: 12px 14px; font-size: 0.85rem; margin-bottom: 16px; border-radius: 10px; border-left: 3px solid var(--c-over); }
+.ask-examples { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.ask-example {
+  text-align: left; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 12px;
+  padding: 10px 12px; color: var(--ink); font-family: var(--font-body); font-size: 0.85rem; cursor: pointer;
+}
+.ask-example:hover { border-color: var(--c-accent); }
+.ask-thread { display: flex; flex-direction: column; gap: 16px; margin-bottom: 14px; }
+.ask-turn { display: flex; flex-direction: column; gap: 6px; }
+.ask-bubble { padding: 10px 13px; border-radius: 14px; font-size: 0.9rem; line-height: 1.4; max-width: 88%; white-space: pre-wrap; }
+.ask-bubble.user { align-self: flex-end; background: var(--c-accent-soft); color: var(--ink); border-bottom-right-radius: 4px; }
+.ask-bubble.agent { align-self: flex-start; background: var(--paper); border: 1px solid var(--line); color: var(--ink); border-bottom-left-radius: 4px; }
+.ask-used { font-family: var(--font-mono); font-size: 0.7rem; color: var(--c-accent); padding-left: 4px; }
+.ask-thinking { display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 0.75rem; color: var(--ink-dim); padding-left: 4px; }
+.ask-form { display: flex; gap: 8px; }
+.ask-form input {
+  flex: 1; min-width: 0; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--paper);
+  padding: 10px 12px; font-family: var(--font-body); font-size: 0.92rem; color: var(--ink);
+}
+.ask-form input:focus { outline: none; border-color: var(--c-accent); box-shadow: 0 0 0 3px var(--c-accent-soft); }
+.ask-form .btn-primary { padding-left: 14px; padding-right: 14px; }
 .inline-note { background: var(--c-accent-soft); color: var(--c-accent); padding: 12px 14px; font-size: 0.85rem; margin-bottom: 16px; border-radius: 10px; border-left: 3px solid var(--c-accent); }
 .confirm-row { padding: 14px; border-radius: 12px; border: 1px solid rgba(226,105,75,0.4); font-size: 0.85rem; }
   
@@ -1915,7 +1889,7 @@ html, body, #root {
   background: none; border: none; color: var(--ink-faint);
   display: flex; flex-direction: column; align-items: center; gap: 3px;
   font-family: var(--font-body); font-size: 0.66rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em;
-  cursor: pointer; padding: 6px 8px; border-radius: 14px; transition: color 0.15s ease;
+  cursor: pointer; padding: 6px 5px; border-radius: 14px; transition: color 0.15s ease;
 }
 .nav-btn.active { color: var(--ink); }
 .nav-dot {
